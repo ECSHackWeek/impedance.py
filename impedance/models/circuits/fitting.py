@@ -2,7 +2,7 @@ import warnings
 
 import numpy as np
 from scipy.linalg import inv
-from scipy.optimize import curve_fit, basinhopping
+from scipy.optimize import curve_fit, basinhopping, least_squares
 
 from .elements import circuit_elements, get_element_from_name
 
@@ -201,11 +201,28 @@ def circuit_fit(frequencies, impedances, circuit, initial_guess, constants={},
         popt = results.x
 
         # Calculate perror
-        jac = results.lowest_optimization_result['jac'][np.newaxis]
+        def residuals(x):
+            return wrapCircuit(circuit, constants)(f, *x) - \
+                np.hstack([Z.real, Z.imag])
+
         try:
+            # The optimizer only provides the gradient of the scalar RMSE,
+            # which is ~0 at the optimum. The covariance needs the Jacobian of
+            # the residuals (max_nfev=1 evaluates it at popt without changing
+            # the parameters). diff_step makes the finite difference steps
+            # relative to each parameter, which matters for small values
+            # (e.g. capacitances)
+            result = least_squares(residuals, popt, max_nfev=1,
+                                   diff_step=np.sqrt(np.finfo(float).eps))
+            jac = result.jac
+            variance = np.sum(result.fun ** 2) / (jac.shape[0] - jac.shape[1])
             # jacobian -> covariance
             # https://stats.stackexchange.com/q/231868
-            pcov = inv(np.dot(jac.T, jac)) * opt_function(popt) ** 2
+            # Columns are normalized since parameters can differ by many
+            # orders of magnitude
+            scale = np.linalg.norm(jac, axis=0)
+            jac = jac / scale
+            pcov = inv(np.dot(jac.T, jac)) * variance / np.outer(scale, scale)
             # covariance -> perror (one standard deviation
             # error estimates for fit parameters)
             perror = np.sqrt(np.diag(pcov))
