@@ -144,6 +144,38 @@ def test_circuit_fit():
                        results_global, rtol=1e-1)
 
 
+def test_circuit_fit_global_opt_errors():
+    circuit = 'R0-p(R1,C1)'
+    rng = np.random.default_rng(0)
+
+    # second set of parameters differs by many orders of magnitude
+    for params, f in [([1, 2, 0.5], np.logspace(3, -2, 30)),
+                      ([100, 1e6, 1e-9], np.logspace(5, -1, 30))]:
+        s = 2j * np.pi * f
+        R0, R1, C1 = params
+        Z = R0 + R1 / (1 + s * R1 * C1)
+        Z += 0.005 * np.abs(Z) * (rng.normal(size=f.size) +
+                                  1j * rng.normal(size=f.size))
+
+        popt, perror = circuit_fit(f, Z, circuit, params,
+                                   global_opt=True, niter=2)
+
+        # standard errors from the analytical derivatives of the impedance
+        R0, R1, C1 = popt
+        dZ = np.array([np.ones_like(s),
+                       1 / (1 + s * R1 * C1) ** 2,
+                       -s * R1 ** 2 / (1 + s * R1 * C1) ** 2]).T
+        dZ = dZ * popt  # relative to parameters, for a well-scaled inverse
+        jac = np.vstack([dZ.real, dZ.imag])
+        resid = Z - (R0 + R1 / (1 + s * R1 * C1))
+        variance = np.sum(np.abs(resid) ** 2) / (2 * f.size - 3)
+        pcov = np.linalg.inv(jac.T @ jac) * variance
+        expected = popt * np.sqrt(np.diag(pcov))
+
+        # no absolute tolerance since errors can be very small
+        assert np.allclose(perror, expected, rtol=1e-3, atol=0)
+
+
 def test_buildCircuit():
 
     # Test simple Randles circuit with CPE
