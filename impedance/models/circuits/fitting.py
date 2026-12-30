@@ -162,6 +162,14 @@ def circuit_fit(frequencies, impedances, circuit, initial_guess, constants={},
         if 'seed' not in kwargs:
             kwargs['seed'] = 0
 
+        model = wrapCircuit(circuit, constants)
+        target = np.hstack([Z.real, Z.imag])
+        if not np.isfinite(f).all() or not np.isfinite(target).all():
+            raise ValueError('Frequencies and impedances must be finite')
+
+        # Leave headroom for finite differences and squared gradients.
+        penalty = np.finfo(float).max ** 0.25
+
         def opt_function(x):
             """ Short function for basinhopping to optimize over.
             We want to minimize the RMSE between the fit and the data.
@@ -176,8 +184,15 @@ def circuit_fit(frequencies, impedances, circuit, initial_guess, constants={},
             function
                 Returns a function (RMSE as a function of parameters).
             """
-            return rmse(wrapCircuit(circuit, constants)(f, *x),
-                        np.hstack([Z.real, Z.imag]))
+            if not np.isfinite(x).all():
+                return penalty
+            try:
+                with np.errstate(over='raise', divide='raise',
+                                 invalid='raise', under='ignore'):
+                    loss = rmse(model(f, *x), target)
+            except (FloatingPointError, OverflowError, ZeroDivisionError):
+                return penalty
+            return loss if np.isfinite(loss) else penalty
 
         class BasinhoppingBounds(object):
             """ Adapted from the basinhopping documetation
