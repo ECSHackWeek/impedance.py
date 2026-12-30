@@ -1,7 +1,93 @@
 import altair as alt
+import matplotlib.colors as mcolors
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+
+
+_MATPLOTLIB_COLORS = set('bgrcmykw')
+_MATPLOTLIB_MARKERS = set('.,ov^<>12348spP*hH+xXDd|_')
+_STYLE_KWARGS = frozenset(('linestyle', 'ls', 'marker', 'color', 'c'))
+
+
+def _parse_fmt(fmt):
+    """Parse a matplotlib format string into (linestyle, marker, color).
+
+    Returns ``None`` if ``fmt`` is not a recognized matplotlib format string so
+    that callers can delegate error handling directly to matplotlib.
+    """
+    if not isinstance(fmt, str):
+        return None
+    if fmt == '':
+        return (None, None, None)
+    if fmt not in ('0', '1') and mcolors.is_color_like(fmt):
+        return (None, None, fmt)
+
+    linestyle = None
+    marker = None
+    color = None
+    i = 0
+    n = len(fmt)
+    while i < n:
+        if fmt[i] == 'C' and i + 1 < n and fmt[i + 1].isdigit():
+            if color is not None:
+                return None
+            j = i + 2
+            while j < n and fmt[j].isdigit():
+                j += 1
+            color = fmt[i:j]
+            i = j
+        elif fmt[i:i + 2] in ('--', '-.'):
+            if linestyle is not None:
+                return None
+            linestyle = fmt[i:i + 2]
+            i += 2
+        elif fmt[i] in ('-', ':', ' '):
+            if linestyle is not None:
+                return None
+            linestyle = fmt[i]
+            i += 1
+        elif fmt[i] in _MATPLOTLIB_COLORS:
+            if color is not None:
+                return None
+            color = fmt[i]
+            i += 1
+        elif fmt[i] in _MATPLOTLIB_MARKERS:
+            if marker is not None:
+                return None
+            marker = fmt[i]
+            i += 1
+        else:
+            return None
+
+    # In matplotlib, a format string with a marker and no linestyle suppresses
+    # the connecting line.
+    if marker is not None and linestyle is None:
+        linestyle = 'None'
+
+    return linestyle, marker, color
+
+
+def _plot_with_fmt(ax, x, y, fmt, **kwargs):
+    """Plot ``(x, y)`` with ``fmt`` without redundant matplotlib warnings."""
+    if not _STYLE_KWARGS.intersection(kwargs):
+        return ax.plot(x, y, fmt, **kwargs)
+
+    parsed = _parse_fmt(fmt)
+    if parsed is None:
+        return ax.plot(x, y, fmt, **kwargs)
+
+    linestyle, marker, color = parsed
+    plot_kwargs = dict(kwargs)
+    if linestyle is not None and 'linestyle' not in plot_kwargs and (
+            'ls' not in plot_kwargs):
+        plot_kwargs['linestyle'] = linestyle
+    if marker is not None and 'marker' not in plot_kwargs:
+        plot_kwargs['marker'] = marker
+    if color is not None and 'color' not in plot_kwargs and (
+            'c' not in plot_kwargs):
+        plot_kwargs['color'] = color
+    return ax.plot(x, y, **plot_kwargs)
 
 
 def plot_nyquist(Z, scale=1, units='Ohms', fmt='.-', ax=None, labelsize=20,
@@ -36,7 +122,7 @@ def plot_nyquist(Z, scale=1, units='Ohms', fmt='.-', ax=None, labelsize=20,
     if ax is None:
         _, ax = plt.subplots()
 
-    ax.plot(np.real(Z), -np.imag(Z), fmt, **kwargs)
+    _plot_with_fmt(ax, np.real(Z), -np.imag(Z), fmt, **kwargs)
 
     # Make the axes square
     ax.set_aspect('equal')
@@ -106,8 +192,8 @@ def plot_bode(f, Z, scale=1, units='Ohms', fmt='.-', axes=None, labelsize=20,
 
     ax_mag, ax_phs = axes
 
-    ax_mag.plot(f, np.abs(Z), fmt, **kwargs)
-    ax_phs.plot(f, -np.angle(Z, deg=True), fmt, **kwargs)
+    _plot_with_fmt(ax_mag, f, np.abs(Z), fmt, **kwargs)
+    _plot_with_fmt(ax_phs, f, -np.angle(Z, deg=True), fmt, **kwargs)
 
     # Set the y-axis labels
     ax_mag.set_ylabel(r'$|Z(\omega)|$ ' +
@@ -159,16 +245,16 @@ def plot_altair(data_dict, size=400, background='#FFFFFF'):
         chart: altair.Chart
     """
 
-    Z_df = pd.DataFrame(columns=['f', 'z_real', 'z_imag', 'kind', 'fmt'])
+    dfs = []
     for kind in data_dict.keys():
         f = data_dict[kind]['f']
         Z = data_dict[kind]['Z']
         fmt = data_dict[kind].get('fmt', 'o')
 
-        df = pd.DataFrame({'f': f, 'z_real': Z.real, 'z_imag': Z.imag,
-                           'kind': kind, 'fmt': fmt})
+        dfs.append(pd.DataFrame({'f': f, 'z_real': Z.real, 'z_imag': Z.imag,
+                                 'kind': kind, 'fmt': fmt}))
 
-        Z_df = pd.concat([Z_df, df], ignore_index=True)
+    Z_df = pd.concat(dfs, ignore_index=True)
 
     range_x = max(Z_df['z_real']) - min(Z_df['z_real'])
     range_y = max(-Z_df['z_imag']) - min(-Z_df['z_imag'])
@@ -180,8 +266,13 @@ def plot_altair(data_dict, size=400, background='#FFFFFF'):
     min_y = min(-Z_df['z_imag'])
     max_y = min(-Z_df['z_imag']) + rng
 
-    nearest = alt.selection_single(on='mouseover', nearest=True,
-                                   empty='none', fields=['f'])
+    use_altair_v5 = hasattr(alt, 'selection_point')
+    if use_altair_v5:
+        nearest = alt.selection_point(name='nearest', on='pointerover',
+                                      nearest=True, empty=False, fields=['f'])
+    else:
+        nearest = alt.selection_single(on='mouseover', nearest=True,
+                                       empty='none', fields=['f'])
 
     fmts = Z_df['fmt'].unique()
     nyquists, bode_mags, bode_phss = [], [], []
@@ -227,7 +318,7 @@ def plot_altair(data_dict, size=400, background='#FFFFFF'):
     if 'o' in fmts:
         df = Z_df.groupby('fmt').get_group('o')
 
-        nyquist = alt.Chart(df).mark_circle().encode(
+        nyquist_chart = alt.Chart(df).mark_circle().encode(
             x=alt.X('z_real:Q', axis=alt.Axis(title="Z' [Ω]"),
                     scale=alt.Scale(domain=[min_x, max_x],
                                     nice=False, padding=5)),
@@ -236,34 +327,38 @@ def plot_altair(data_dict, size=400, background='#FFFFFF'):
                                     nice=False, padding=5)),
             size=alt.condition(nearest, alt.value(80), alt.value(30)),
             color=alt.Color('kind:N', legend=alt.Legend(title='Legend'))
-        ).add_selection(
-            nearest
-        ).properties(
+        )
+        nyquist_chart = (nyquist_chart.add_params(nearest) if use_altair_v5
+                         else nyquist_chart.add_selection(nearest))
+        nyquist = nyquist_chart.properties(
             height=size,
             width=size
         ).transform_calculate(
             neg_z_imag='-datum.z_imag'
-        ).interactive()
+        ).interactive(name='nyquist_zoom')
 
-        bode = alt.Chart(df).mark_circle().encode(
+        bode_chart = alt.Chart(df).mark_circle().encode(
             alt.X('f:Q', axis=alt.Axis(title="f [Hz]"),
                   scale=alt.Scale(type='log', nice=False)),
             size=alt.condition(nearest, alt.value(80), alt.value(30)),
             color='kind:N'
-        ).add_selection(
-            nearest
-        ).properties(
+        )
+        bode_chart = (bode_chart.add_params(nearest) if use_altair_v5
+                      else bode_chart.add_selection(nearest))
+        bode = bode_chart.properties(
             width=size,
             height=size/2 - 25
         ).transform_calculate(
             mag="sqrt(pow(datum.z_real,2) + pow(datum.z_imag,2))",
             neg_phase="-(180/PI)*atan(datum.z_imag/datum.z_real)"
-        ).interactive()
+        )
 
-        bode_mag = bode.encode(y=alt.Y('mag:Q',
-                                       axis=alt.Axis(title="|Z| [Ω]")))
-        bode_phs = bode.encode(y=alt.Y('neg_phase:Q',
-                                       axis=alt.Axis(title="-ϕ [°]")))
+        bode_mag = bode.encode(
+            y=alt.Y('mag:Q', axis=alt.Axis(title="|Z| [Ω]"))
+        ).interactive(name='bode_mag_zoom')
+        bode_phs = bode.encode(
+            y=alt.Y('neg_phase:Q', axis=alt.Axis(title="-ϕ [°]"))
+        ).interactive(name='bode_phs_zoom')
 
         nyquists.append(nyquist)
         bode_mags.append(bode_mag)
@@ -304,10 +399,10 @@ def plot_residuals(ax, f, res_real, res_imag, fmt='.-', y_limits=(-5, 5),
         ax: matplotlib.axes.Axes
     """
 
-    ax.plot(f, res_real*100, fmt, label=r'$\Delta_{\,\mathrm{Re}}$',
-            **kwargs)
-    ax.plot(f, res_imag*100, fmt, label=r'$\Delta_{\,\mathrm{Im}}$',
-            **kwargs)
+    _plot_with_fmt(ax, f, res_real*100, fmt, label=r'$\Delta_{\,\mathrm{Re}}$',
+                   **kwargs)
+    _plot_with_fmt(ax, f, res_imag*100, fmt, label=r'$\Delta_{\,\mathrm{Im}}$',
+                   **kwargs)
 
     # Make x axis log scale
     ax.set_xscale('log')
