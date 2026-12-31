@@ -170,7 +170,7 @@ def circuit_fit(frequencies, impedances, circuit, initial_guess, constants={},
         # Leave headroom for finite differences and squared gradients.
         penalty = np.finfo(float).max ** 0.25
 
-        def opt_function(x):
+        def opt_function(x, *, invalid=penalty):
             """ Short function for basinhopping to optimize over.
             We want to minimize the RMSE between the fit and the data.
 
@@ -185,14 +185,11 @@ def circuit_fit(frequencies, impedances, circuit, initial_guess, constants={},
                 Returns a function (RMSE as a function of parameters).
             """
             if not np.isfinite(x).all():
-                return penalty
-            try:
-                with np.errstate(over='raise', divide='raise',
-                                 invalid='raise', under='ignore'):
-                    loss = rmse(model(f, *x), target)
-            except (FloatingPointError, OverflowError, ZeroDivisionError):
-                return penalty
-            return loss if np.isfinite(loss) else penalty
+                return invalid
+            # Complex tanh in Wo can overflow internally yet return 1.
+            with np.errstate(all='ignore'):
+                loss = rmse(model(f, *x), target)
+            return loss if np.isfinite(loss) else invalid
 
         class BasinhoppingBounds(object):
             """ Adapted from the basinhopping documetation
@@ -214,13 +211,16 @@ def circuit_fit(frequencies, impedances, circuit, initial_guess, constants={},
         results = basinhopping(opt_function, x0=initial_guess,
                                accept_test=basinhopping_bounds, **kwargs)
         popt = results.x
+        loss = opt_function(popt, invalid=np.inf)
+        if not np.isfinite(loss):
+            raise ValueError('Global fit ended on an invalid trial')
 
         # Calculate perror
         jac = results.lowest_optimization_result['jac'][np.newaxis]
         try:
             # jacobian -> covariance
             # https://stats.stackexchange.com/q/231868
-            pcov = inv(np.dot(jac.T, jac)) * opt_function(popt) ** 2
+            pcov = inv(np.dot(jac.T, jac)) * loss ** 2
             # covariance -> perror (one standard deviation
             # error estimates for fit parameters)
             perror = np.sqrt(np.diag(pcov))
